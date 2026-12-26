@@ -1,0 +1,213 @@
+import * as pdfjs from './vendor/pdfjs/pdf.min.mjs'
+
+const base = new URL('./vendor/pdfjs/', import.meta.url).href
+pdfjs.GlobalWorkerOptions.workerSrc = base + 'pdf.worker.min.mjs'
+
+const MAX_PIXELS = 16e6 // keeps canvas memory within what tablets allow
+const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x))
+
+/** askPassword(wrongBefore) resolves to a password, or null to give up. */
+export const openPdf = async (blob, askPassword) => {
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(await blob.arrayBuffer()),
+    cMapUrl: base + 'cmaps/', cMapPacked: true,
+    standardFontDataUrl: base + 'standard_fonts/',
+    wasmUrl: base + 'wasm/', iccUrl: base + 'iccs/',
+    enableXfa: false,
+  })
+  let cancelled = false
+  if (askPassword) task.onPassword = async (submit, reason) => {
+    const password = await askPassword(reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD)
+    if (password != null) return submit(password)
+    cancelled = true
+    task.destroy()
+  }
+  try { return await task.promise } catch (e) {
+    if (cancelled) throw Object.assign(new Error('Cancelled'), { name: 'AbortError' })
+    throw e
+  }
+}
+export const isPasswordError = e => e?.name === 'PasswordException'
+
+const draw = (page, scale) => {
+  const canvas = document.createElement('canvas')
+  const viewport = page.getViewport({ scale })
+  canvas.width = Math.floor(viewport.width)
+  canvas.height = Math.floor(viewport.height)
+  const task = page.render({ canvas, viewport })
+  return { canvas, task }
+}
+
+export const pdfCover = async pdf => {
+  const page = await pdf.getPage(1)
+  const { canvas, task } = draw(page, 400 / page.getViewport({ scale: 1 }).width)
+  await task.promise
+  return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
+}
+
+/** Shows one page at a time. Calls onMove(page) whenever the page changes. */
+export class PdfView {
+  #box = document.createElement('div')
+  #current = null   // the canvas on screen
+  #ready = new Map() // finished canvases, by page and scale
+  #turn = 0         // rises with every render, so stale ones can bow out
+  #task = null
+  #zoom = 1
+  #observer
+  #resizeTimer
+
+  constructor(stage, pdf, { page = 1, fit = 'page', onMove, onTap }) {
+    this.pdf = pdf
+    this.count = pdf.numPages
+    this.page = clamp(page, 1, this.count)
+    this.fit = fit
+    this.onMove = onMove
+    this.#box.className = 'pdf'
+    stage.append(this.#box)
+    this.#gestures()
+    this.#box.addEventListener('click', e => onTap(e.clientX))
+    this.#observer = new ResizeObserver(() => {
+      clearTimeout(this.#resizeTimer)
+      this.#resizeTimer = setTimeout(() => this.#render(), 100)
+    })
+    this.#observer.observe(this.#box)
+  }
+
+  async #prepare(number) {
+    const page = await this.pdf.getPage(number)
+    const natural = page.getViewport({ scale: 1 })
+    const { clientWidth: w, clientHeight: h } = this.#box
+    const byWidth = w / natural.width
+    const scale = (this.fit === 'width' ? byWidth : Math.min(byWidth, h / natural.height)) * this.#zoom
+    const width = natural.width * scale, height = natural.height * scale
+    const density = Math.min(devicePixelRatio, 3, Math.sqrt(MAX_PIXELS / (width * height)))
+    return { page, width, height, scale: scale * density, key: `${number}@${(scale * density).toFixed(4)}` }
+  }
+
+  async #canvas(number, turn) {
+    const { page, width, height, scale, key } = await this.#prepare(number)
+    if (turn !== this.#turn) return null
+    if (!this.#ready.has(key)) {
+      const { canvas, task } = draw(page, scale)
+      canvas.style.width = `${width}px`
+      canvas.style.height = `${height}px`
+      this.#task = task
+      try { await task.promise } catch (e) {
+        if (e?.name === 'RenderingCancelledException') return null
+        throw e
+      } finally { if (this.#task === task) this.#task = null }
+      this.#ready.set(key, canvas)
+      while (this.#ready.size > 3) {
+        const oldest = [...this.#ready.keys()].find(k => this.#ready.get(k) !== this.#current)
+        this.#ready.get(oldest).width = 0 // frees its memory now
+        this.#ready.delete(oldest)
+      }
+    }
+    return this.#ready.get(key)
+  }
+
+  async #render(after) {
+    const turn = ++this.#turn
+    this.#task?.cancel()
+    if (!this.#box.clientWidth) return
+    try {
+      const canvas = await this.#canvas(this.page, turn)
+      if (!canvas || turn !== this.#turn) return
+      canvas.style.transform = ''
+      this.#current = canvas
+      this.#box.replaceChildren(canvas)
+      after?.()
+      if (this.page < this.count) await this.#canvas(this.page + 1, turn)
+    } catch (e) { console.error(e) }
+  }
+
+  goTo(page, atEnd = false) {
+    page = clamp(Math.round(page), 1, this.count)
+    if (page === this.page) return
+    this.page = page
+    this.onMove(page)
+    this.#render(() => { this.#box.scrollTop = atEnd ? this.#box.scrollHeight : 0 })
+  }
+
+  /** Moves down (1) or up (-1) the page if there is more to see, then to the next page. */
+  advance(direction) {
+    const { scrollTop, scrollHeight, clientHeight } = this.#box
+    const left = direction > 0 ? scrollHeight - clientHeight - scrollTop : scrollTop
+    if (left > 4) this.#box.scrollBy({ top: direction * clientHeight * 0.9, behavior: 'smooth' })
+    else this.goTo(this.page + direction, direction < 0)
+  }
+
+  setFit(fit) {
+    this.fit = fit
+    this.#zoom = 1
+    this.#render(() => this.#box.scrollTo(0, 0))
+  }
+
+  #gestures() {
+    const box = this.#box
+    let start = null, pinch = null
+    const spread = ([a, b]) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
+    box.addEventListener('touchstart', e => {
+      if (e.touches.length === 2 && this.#current) {
+        const x = (e.touches[0].clientX + e.touches[1].clientX) / 2
+        const y = (e.touches[0].clientY + e.touches[1].clientY) / 2
+        const rect = this.#current.getBoundingClientRect()
+        pinch = { x, y, size: spread(e.touches), ratio: 1,
+          fx: (x - rect.left) / rect.width, fy: (y - rect.top) / rect.height, w: rect.width, h: rect.height }
+        start = null
+      } else if (e.touches.length === 1) {
+        start = { x: e.touches[0].clientX, y: e.touches[0].clientY, scroll: box.scrollLeft }
+      }
+    }, { passive: true })
+    box.addEventListener('touchmove', e => {
+      if (!pinch || e.touches.length !== 2) return
+      if (e.cancelable) e.preventDefault()
+      const ratio = clamp(this.#zoom * spread(e.touches) / pinch.size, 1, 5) / this.#zoom
+      pinch.ratio = ratio
+      this.#current.style.transform =
+        `translate(${pinch.fx * pinch.w * (1 - ratio)}px, ${pinch.fy * pinch.h * (1 - ratio)}px) scale(${ratio})`
+    }, { passive: false })
+    const end = e => {
+      if (pinch) {
+        if (e.touches.length > 1) return
+        const { ratio, fx, fy, x, y } = pinch
+        pinch = null
+        this.#zoom *= ratio
+        this.#render(() => {
+          box.scrollLeft = fx * this.#current.offsetWidth - x
+          box.scrollTop = fy * this.#current.offsetHeight - y
+        })
+      } else if (start && e.type === 'touchend') {
+        const dx = e.changedTouches[0].clientX - start.x
+        const dy = e.changedTouches[0].clientY - start.y
+        // A sideways drag that panned a zoomed page isn't a page turn.
+        const panned = Math.abs(box.scrollLeft - start.scroll) > 2
+        if (!panned && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) this.goTo(this.page - Math.sign(dx))
+      }
+      start = null
+    }
+    box.addEventListener('touchend', end)
+    box.addEventListener('touchcancel', end)
+  }
+
+  async outline() {
+    const convert = items => Promise.all((items ?? []).map(async item => {
+      let page = null
+      try {
+        const dest = typeof item.dest === 'string' ? await this.pdf.getDestination(item.dest) : item.dest
+        if (dest) page = typeof dest[0] === 'number' ? dest[0] + 1 : await this.pdf.getPageIndex(dest[0]) + 1
+      } catch { /* a broken bookmark just isn't tappable */ }
+      return { label: item.title, target: page, subitems: await convert(item.items) }
+    }))
+    return convert(await this.pdf.getOutline())
+  }
+
+  close() {
+    this.#turn++
+    this.#task?.cancel()
+    clearTimeout(this.#resizeTimer)
+    this.#observer.disconnect()
+    this.#box.remove()
+    this.pdf.loadingTask.destroy()
+  }
+}

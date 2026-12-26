@@ -1,0 +1,13 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+app/src/main/assets/www/vendor/
+# Never commit signing keys or books
+*.jks
+*.p12
+*.keystore
+signing-key*.txt
+*.epub
+*.pdf
