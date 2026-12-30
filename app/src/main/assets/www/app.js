@@ -1,5 +1,6 @@
 import * as store from './storage.js'
 import { openPdf, isPasswordError, pdfCover, PdfView } from './pdf.js'
+import { play, fly, settle } from './motion.js'
 import { epubDetails, EpubView } from './epub.js'
 
 const $ = id => document.getElementById(id)
@@ -65,39 +66,69 @@ $('ask-input').addEventListener('keydown', e => {
 })
 
 // ---------- Library ----------
+const CLOTHS = ['#6b2230', '#1f4a3d', '#22395e', '#5a3a1e', '#46305c', '#2d4d57']
+const clothFor = id => CLOTHS[parseInt(id.slice(0, 6), 16) % CLOTHS.length]
+
+const slots = new Map() // book id -> its place on the shelf
+const slotOf = id => slots.get(id)
 let coverUrls = []
-const showLibrary = async () => {
+
+const makeSlot = book => {
+  let cover
+  if (book.cover) {
+    const url = URL.createObjectURL(book.cover)
+    coverUrls.push(url)
+    cover = make('span', { className: 'cover' }, make('img', { src: url, alt: '' }))
+  } else {
+    cover = make('span', { className: 'cover cloth' },
+      make('b', { textContent: book.title }), make('i', { textContent: book.author }))
+    cover.style.background = clothFor(book.id)
+  }
+  const percent = book.lastRead ? `${Math.round(book.fraction * 100)}%` : ''
+  if (percent) cover.append(make('span', { className: 'ribbon', textContent: percent }))
+  const slot = make('li', {},
+    make('button', { className: 'open', onclick: () => openBook(book.id),
+      ariaLabel: [book.title, book.author, percent ? `${percent} read` : 'New'].filter(Boolean).join(', ') },
+      make('span', { className: 'stand' }, cover),
+      make('span', { className: 'label' }, make('span', { textContent: book.title }))),
+    make('button', { className: 'remove', textContent: '⋮', ariaLabel: `Remove ${book.title}`,
+      onclick: () => confirmRemove(book) }))
+  slot.cover = cover
+  return slot
+}
+
+/** Redraws the shelves. Books already there glide to their new places; new ones are set down. */
+const showLibrary = async ({ still = false } = {}) => {
   const books = await store.listBooks()
   books.sort((a, b) => (b.lastRead ?? b.added) - (a.lastRead ?? a.added))
+  const before = new Map([...slots].map(([id, slot]) => [id, slot.getBoundingClientRect()]))
   coverUrls.forEach(URL.revokeObjectURL)
   coverUrls = []
-  $('shelf').replaceChildren(...books.map(book => {
-    const cover = make('span', { className: 'cover' })
-    if (book.cover) {
-      const url = URL.createObjectURL(book.cover)
-      coverUrls.push(url)
-      cover.append(make('img', { src: url, alt: '' }))
-    } else cover.append(make('span', { textContent: book.title }))
-    const progress = book.lastRead ? `${Math.round(book.fraction * 100)}% read` : 'New'
-    return make('li', {},
-      make('button', { className: 'open', onclick: () => openBook(book.id) }, cover,
-        make('span', { className: 'name', textContent: book.title }),
-        make('span', { className: 'meta', textContent: [progress, book.author].filter(Boolean).join(' · ') })),
-      make('button', { className: 'remove', textContent: '⋮', ariaLabel: `Remove ${book.title}`,
-        onclick: () => confirmRemove(book) }))
-  }))
+  slots.clear()
+  for (const book of books) slots.set(book.id, makeSlot(book))
+  $('shelf').replaceChildren(...slots.values())
   $('empty').hidden = books.length > 0
+  await Promise.all([...$('shelf').querySelectorAll('img')].map(img => img.decode().catch(() => {})))
+  if (!still) settle(slots, before)
 }
 const confirmRemove = async book => {
   if (!await ask({ title: 'Remove this book?', ok: 'Remove',
     text: `“${book.title}” and your place in it will be removed from this app. The original file on your tablet isn’t touched.` })) return
   await store.removeBook(book.id)
+  const slot = slotOf(book.id)
+  if (slot) await play(slot, [{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(-46px) scale(.94)' }],
+    { duration: 240, easing: 'ease-in', fill: 'forwards' })
   await showLibrary()
 }
-const status = message => {
+let statusTimer
+/** Shows a note. Problems clear themselves after a while, or with a tap. */
+const status = (message, { problem = false } = {}) => {
+  clearTimeout(statusTimer)
   $('status').textContent = message
   $('status').hidden = !message
+  if (problem) statusTimer = setTimeout(() => status(''), 12000)
 }
+$('status').onclick = () => status('')
 
 const shrink = async blob => {
   try {
@@ -159,7 +190,7 @@ $('picker').onchange = async () => {
     }
   }
   $('add').disabled = false
-  status(problems.join('\n'))
+  status(problems.join('\n'), { problem: true })
   await showLibrary()
 }
 
@@ -172,11 +203,12 @@ window.openIncoming = async (url, name) => {
     if (!response.ok) throw new Error('the other app didn’t hand the file over')
     const id = await importFile(name, response)
     status('')
-    await showLibrary()
+    await showLibrary({ still: true })
+    slotOf(id)?.scrollIntoView({ block: 'nearest' })
     await openBook(id)
   } catch (e) {
     console.warn(e)
-    status(`Couldn’t open ${name}: ${explain(e)}.`)
+    status(`Couldn’t open ${name}: ${explain(e)}.`, { problem: true })
   }
 }
 
@@ -217,10 +249,11 @@ const followLink = async url => {
 const openBook = async id => {
   if (opening || session) return
   opening = true
-  let view
+  let flight
   try {
     const [book, file] = await Promise.all([store.getBook(id), store.getFile(id)])
     if (!book || !file) throw new Error('its file is missing')
+    flight = fly(slotOf(id)?.cover) // plays while the book loads
     let pdf
     if (book.kind === 'pdf') pdf = await openPdf(file, wrong => ask({
       title: 'Password needed', ok: 'Open', password: true,
@@ -229,7 +262,7 @@ const openBook = async id => {
     status('')
     $('stage').replaceChildren()
     $('reader').hidden = false
-    $('reader').classList.add('clean')
+    $('reader').classList.add('clean', 'waiting') // laid out, but unseen until the flight lands
     $('book-title').textContent = book.title
     document.body.dataset.kind = book.kind
     document.title = 'Reading' // tells the Android side to go full screen
@@ -240,39 +273,49 @@ const openBook = async id => {
       const report = page => moved(current, { location: page, chapter: page,
         fraction: page / pdf.numPages, label: `${page} of ${pdf.numPages}` })
       Object.assign(slider, { min: 1, max: pdf.numPages, step: 1 })
-      view = current.view = new PdfView($('stage'), pdf,
+      const view = current.view = new PdfView($('stage'), pdf,
         { page: book.location ?? 1, fit: settings.fit, onMove: report, onTap: tapped })
       report(view.page)
     } else {
       Object.assign(slider, { min: 0, max: 1, step: 0.001 })
-      view = current.view = new EpubView($('stage'), {
+      const view = current.view = new EpubView($('stage'), {
         onTap: tapped, onLink: followLink,
         onMove: place => moved(current, { ...place, label: `${Math.round(place.fraction * 100)}%` }) })
       await view.open(file, book.location, settings)
     }
+    await flight.landed
+    $('reader').classList.remove('waiting')
+    await flight.reveal()
   } catch (e) {
+    flight?.cancel()
     if (session) await closeBook()
     if (e?.name !== 'AbortError') {
       console.error(e)
-      status(`Couldn’t open that book: ${explain(e)}.`)
+      status(`Couldn’t open that book: ${explain(e)}.`, { problem: true })
     }
   } finally { opening = false }
 }
 
-const closeBook = async () => {
+let closing = null
+const closeBook = () => closing ??= putBack().finally(() => { closing = null })
+const putBack = async () => {
   if (!session) return
   await save()
-  const { view } = session
+  const { id, view } = session
   session = null
   $('toc').close()
   $('settings').close()
-  $('reader').hidden = true
+  await showLibrary({ still: true })
+  const slot = slotOf(id)
+  slot?.scrollIntoView({ block: 'nearest' })
+  const flight = fly(slot?.cover, { back: true })
   document.title = 'Library'
+  $('reader').hidden = true
   view?.close()
-  await showLibrary()
+  await flight.landed
 }
 
-$('close').onclick = closeBook
+$('close').onclick = () => { if (!opening) closeBook() }
 $('slider').oninput = () => {
   const value = Number($('slider').value)
   $('position').textContent = session?.kind === 'pdf' ? `${value} of ${$('slider').max}` : `${Math.round(value * 100)}%`
@@ -308,6 +351,7 @@ $('toc-button').onclick = async () => {
 window.handleBack = () => {
   const dialog = document.querySelector('dialog[open]')
   if (dialog) dialog.close('cancel')
+  else if (opening || closing) return true // let the animation finish
   else if (session) closeBook()
   else return false
   return true

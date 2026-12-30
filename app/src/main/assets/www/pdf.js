@@ -1,3 +1,4 @@
+import { play } from './motion.js'
 import * as pdfjs from './vendor/pdfjs/pdf.min.mjs'
 
 const base = new URL('./vendor/pdfjs/', import.meta.url).href
@@ -55,6 +56,9 @@ export class PdfView {
   #zoom = 1
   #observer
   #resizeTimer
+  #stage
+  #drag = 0         // how far a finger has pulled the page sideways
+  #leaving = null   // the page sliding away
 
   constructor(stage, pdf, { page = 1, fit = 'page', onMove, onTap }) {
     this.pdf = pdf
@@ -63,6 +67,7 @@ export class PdfView {
     this.fit = fit
     this.onMove = onMove
     this.#box.className = 'pdf'
+    this.#stage = stage
     stage.append(this.#box)
     this.#gestures()
     this.#box.addEventListener('click', e => onTap(e.clientX))
@@ -106,27 +111,60 @@ export class PdfView {
     return this.#ready.get(key)
   }
 
-  async #render(after) {
+  async #render(after, turned = 0) {
     const turn = ++this.#turn
     this.#task?.cancel()
     if (!this.#box.clientWidth) return
     try {
       const canvas = await this.#canvas(this.page, turn)
       if (!canvas || turn !== this.#turn) return
+      canvas.getAnimations().forEach(animation => animation.cancel())
+      const slide = turned ? this.#lift(turned) : null
       canvas.style.transform = ''
       this.#current = canvas
       this.#box.replaceChildren(canvas)
       after?.()
+      slide?.()
       if (this.page < this.count) await this.#canvas(this.page + 1, turn)
     } catch (e) { console.error(e) }
   }
 
+  /** Moves the current page to a layer above, ready to slide off. Returns the function that slides it. */
+  #lift(direction) {
+    this.#leaving?.remove()
+    const old = this.#current
+    if (!old?.isConnected || matchMedia('(prefers-reduced-motion: reduce)').matches) return null
+    const drag = this.#drag
+    this.#drag = 0
+    old.style.transform = ''
+    const from = old.getBoundingClientRect(), stage = this.#stage.getBoundingClientRect()
+    Object.assign(old.style, { left: `${from.left - stage.left}px`, top: `${from.top - stage.top}px` })
+    const layer = this.#leaving = document.createElement('div')
+    layer.className = 'leaving'
+    layer.append(old)
+    this.#stage.append(layer)
+    return () => {
+      const distance = direction > 0 ? -(from.right - stage.left + 30) : stage.right - from.left + 30
+      play(old, [{ transform: `translateX(${drag}px)` }, { transform: `translateX(${distance}px)` }],
+        { duration: 300, easing: 'cubic-bezier(.3, .1, .3, 1)' }).then(() => layer.remove())
+      play(this.#current, [{ opacity: 0.35, scale: 0.97 }, { opacity: 1, scale: 1 }], { duration: 300, easing: 'ease-out' })
+    }
+  }
+  #springBack() {
+    if (!this.#drag) return
+    const canvas = this.#current
+    canvas.style.transform = ''
+    play(canvas, [{ transform: `translateX(${this.#drag}px)` }, { transform: 'none' }], { duration: 220, easing: 'ease-out' })
+    this.#drag = 0
+  }
+
   goTo(page, atEnd = false) {
     page = clamp(Math.round(page), 1, this.count)
-    if (page === this.page) return
+    if (page === this.page) return this.#springBack()
+    const direction = Math.sign(page - this.page)
     this.page = page
     this.onMove(page)
-    this.#render(() => { this.#box.scrollTop = atEnd ? this.#box.scrollHeight : 0 })
+    this.#render(() => { this.#box.scrollTop = atEnd ? this.#box.scrollHeight : 0 }, direction)
   }
 
   /** Moves down (1) or up (-1) the page if there is more to see, then to the next page. */
@@ -154,12 +192,24 @@ export class PdfView {
         const rect = this.#current.getBoundingClientRect()
         pinch = { x, y, size: spread(e.touches), ratio: 1,
           fx: (x - rect.left) / rect.width, fy: (y - rect.top) / rect.height, w: rect.width, h: rect.height }
+        this.#springBack()
         start = null
       } else if (e.touches.length === 1) {
-        start = { x: e.touches[0].clientX, y: e.touches[0].clientY, scroll: box.scrollLeft }
+        start = { x: e.touches[0].clientX, y: e.touches[0].clientY, scroll: box.scrollLeft,
+          fits: box.scrollWidth <= box.clientWidth + 2, sideways: null }
       }
     }, { passive: true })
     box.addEventListener('touchmove', e => {
+      if (start?.fits && this.#current) { // the page follows the finger
+        const dx = e.touches[0].clientX - start.x, dy = e.touches[0].clientY - start.y
+        start.sideways ??= Math.hypot(dx, dy) < 8 ? null : Math.abs(dx) > 1.5 * Math.abs(dy)
+        if (!start.sideways) return
+        if (e.cancelable) e.preventDefault()
+        const edge = dx > 0 ? this.page === 1 : this.page === this.count
+        this.#drag = edge ? dx / 5 : dx
+        this.#current.style.transform = `translateX(${this.#drag}px)`
+        return
+      }
       if (!pinch || e.touches.length !== 2) return
       if (e.cancelable) e.preventDefault()
       const ratio = clamp(this.#zoom * spread(e.touches) / pinch.size, 1, 5) / this.#zoom
@@ -183,7 +233,8 @@ export class PdfView {
         // A sideways drag that panned a zoomed page isn't a page turn.
         const panned = Math.abs(box.scrollLeft - start.scroll) > 2
         if (!panned && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) this.goTo(this.page - Math.sign(dx))
-      }
+        else this.#springBack()
+      } else this.#springBack()
       start = null
     }
     box.addEventListener('touchend', end)
@@ -208,6 +259,7 @@ export class PdfView {
     clearTimeout(this.#resizeTimer)
     this.#observer.disconnect()
     this.#box.remove()
+    this.#leaving?.remove()
     this.pdf.loadingTask.destroy()
   }
 }

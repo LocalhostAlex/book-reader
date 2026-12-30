@@ -47,6 +47,8 @@ const css = ({ theme, size, font, spacing }) => {
 
 export class EpubView {
   #view = document.createElement('foliate-view')
+  #queue = 0
+  #turning = false
 
   /** onMove({ location, fraction, chapter }), onTap(x in window pixels), onLink(url) */
   constructor(stage, { onMove, onTap, onLink }) {
@@ -58,8 +60,10 @@ export class EpubView {
       e.preventDefault()
       onLink(e.detail.a.href)
     })
+    this.#guard(view)
     view.addEventListener('click', e => onTap(e.clientX))
     view.addEventListener('load', ({ detail: { doc } }) => {
+      this.#guard(doc.defaultView)
       doc.addEventListener('click', e => {
         if (e.target.closest?.('a[href]') || doc.getSelection()?.type === 'Range') return
         // Chapter frames can be scaled and scrolled, so convert to window pixels.
@@ -79,9 +83,46 @@ export class EpubView {
     const { renderer } = this.#view
     if (!renderer) return
     renderer.setAttribute('flow', settings.flow)
+    renderer.toggleAttribute('animated', !matchMedia('(prefers-reduced-motion: reduce)').matches)
     renderer.setStyles?.(css(settings))
   }
-  advance(direction) { return direction > 0 ? this.#view.goRight() : this.#view.goLeft() }
+  /** Turns pages one at a time. Fast taps queue up instead of being lost. */
+  async advance(direction) {
+    this.#queue = Math.max(-4, Math.min(4, this.#queue + direction))
+    if (this.#turning) return
+    this.#turning = true
+    try {
+      while (this.#queue && this.#view.isConnected) {
+        const step = Math.sign(this.#queue)
+        this.#queue -= step
+        await this.#still()
+        await (step > 0 ? this.#view.goRight() : this.#view.goLeft())
+      }
+    } finally { this.#turning = false }
+  }
+  /** Hides touches from foliate-js while a page is turning. Taps still arrive as clicks. */
+  #guard(target) {
+    let ignoring = false
+    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
+      target.addEventListener(type, e => {
+        if (type === 'touchstart') ignoring = this.#turning
+        if (ignoring || this.#turning) e.stopImmediatePropagation()
+      }, { capture: true, passive: true })
+  }
+  /** foliate-js snaps to the nearest page after every touch. Turning during that would be undone. */
+  async #still() {
+    const frame = () => new Promise(resolve => {
+      const timer = setTimeout(resolve, 100) // frames stop while the app is in the background
+      requestAnimationFrame(() => { clearTimeout(timer); resolve() })
+    })
+    for (let last = NaN, i = 0; i < 15; i++) {
+      await frame()
+      await frame()
+      const now = this.#view.renderer?.start ?? 0
+      if (now === last) return
+      last = now
+    }
+  }
   goToFraction(fraction) { return this.#view.goToFraction(fraction) }
   goTo(target) { return this.#view.goTo(target) }
   outline() {

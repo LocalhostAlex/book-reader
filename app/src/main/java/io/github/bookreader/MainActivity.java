@@ -50,7 +50,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         webView = new WebView(this);
-        webView.setBackgroundColor(Color.rgb(0x1B, 0x24, 0x30));
+        webView.setBackgroundColor(Color.rgb(0x1D, 0x12, 0x0B));
         webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -165,6 +165,7 @@ public class MainActivity extends Activity {
             case "mjs": return "text/javascript";
             case "css": return "text/css";
             case "svg": return "image/svg+xml";
+            case "webp": return "image/webp";
             case "wasm": return "application/wasm";
             default: return "application/octet-stream";
         }

@@ -14,15 +14,17 @@
 <main id="library">
   <header>
     <h1>Library</h1>
-    <button id="add" class="primary">Add books</button>
+    <button id="add">Add books</button>
     <input id="picker" type="file" accept=".epub,.pdf,application/epub+zip,application/pdf" multiple hidden>
   </header>
   <p id="status" role="status" hidden></p>
-  <ul id="shelf"></ul>
-  <section id="empty" hidden>
-    <h2>No books yet</h2>
-    <p>Add EPUB or PDF files from this tablet. You can also tap a book in My Files and open it with Book Reader.</p>
-  </section>
+  <div id="case">
+    <ul id="shelf"></ul>
+    <section id="empty" hidden>
+      <h2>Your shelves are empty</h2>
+      <p>Add EPUB or PDF files from this tablet. You can also tap a book in My Files and open it with Book Reader.</p>
+    </section>
+  </div>
 </main>
 
 <div id="reader" hidden>
