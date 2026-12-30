@@ -39,7 +39,7 @@ $('smaller').onclick = () => change('size', Math.max(70, settings.size - 10))
 $('larger').onclick = () => change('size', Math.min(250, settings.size + 10))
 
 // ---------- Dialogs ----------
-for (const id of ['settings', 'toc'])
+for (const id of ['settings', 'toc', 'update'])
   $(id).addEventListener('click', e => { if (e.target === $(id)) $(id).close() }) // tap outside
 
 let asking = Promise.resolve()
@@ -171,6 +171,18 @@ const importFile = async (name, source) => {
   }, file)
   return id
 }
+
+// ---------- Updates ----------
+// The app has no internet access, so these links are handed to the tablet's browser.
+const RELEASES = 'https://github.com/LocalhostAlex/book-reader/releases/latest'
+$('version').textContent = new URLSearchParams(location.search).get('v') ?? 'unknown' // set by the Android side
+$('update-button').onclick = () => $('update').showModal()
+const leaveTo = url => {
+  $('update').close()
+  location.href = url
+}
+$('download').onclick = () => leaveTo(`${RELEASES}/download/BookReader.apk`)
+$('whats-new').onclick = () => leaveTo(RELEASES)
 
 const explain = e => e?.name === 'QuotaExceededError' ? 'the tablet is out of storage space' : e?.message || 'unknown error'
 

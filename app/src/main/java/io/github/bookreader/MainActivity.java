@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -61,8 +62,16 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new Client());
         webView.setWebChromeClient(new Chrome());
         setContentView(webView);
-        webView.loadUrl("https://" + HOST + "/index.html");
+        webView.loadUrl("https://" + HOST + "/index.html?v=" + Uri.encode(versionName()));
         if (state == null) receive(getIntent());
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "unknown";
+        }
     }
 
     @Override

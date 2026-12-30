@@ -7,7 +7,7 @@ An EPUB and PDF reader for Android tablets. Books stay on the tablet: the app ha
 1. On the tablet, open this repo's **Releases** page and tap the newest `.apk`.
 2. When Android asks, allow your browser to install unknown apps, then tap **Install**.
 
-Install newer versions straight over the old one. Uninstalling the app deletes its library and reading positions, but not your original files.
+After that, tap **Update** in the app's library to download the newest version, then open the file to install it over the old one. Uninstalling the app deletes its library and reading positions, but not your original files.
 
 ## Use
 

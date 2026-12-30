@@ -48,7 +48,11 @@ jobs:
         run: |
           apk="$RUNNER_TEMP/BookReader-1.0.${GITHUB_RUN_NUMBER}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$apk"
-          gh release create "v1.0.${GITHUB_RUN_NUMBER}" "$apk" \
+          # The app's Update button downloads this copy, so its name must never change.
+          cp "$apk" "$RUNNER_TEMP/BookReader.apk"
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}" "$apk" "$RUNNER_TEMP/BookReader.apk" \
             --target "$GITHUB_SHA" \
             --title "Book Reader 1.0.${GITHUB_RUN_NUMBER}" \
-            --notes "Open this page on the tablet and tap the .apk file to install."
+            --notes "$(git log -1 --pretty=%B)
+
+          Open this page on the tablet and tap BookReader.apk to install."
