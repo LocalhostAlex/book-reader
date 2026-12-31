@@ -14,8 +14,10 @@ After that, tap **Update** in the app's library to download the newest version, 
 - **Add books** in the app, or tap a book in My Files and open it with Book Reader.
 - Swipe, or tap the left or right edge, to turn pages. Tap the middle for the menu.
 - Pinch to zoom a PDF.
+- Tap the magnifying glass to search inside a book. Accents and capitals don't matter.
+- Tap the ribbon to bookmark a page. Bookmarks are listed next to the contents.
 
-Copy-protected (DRM) books can't be opened. PDF text can't be selected or searched.
+Copy-protected (DRM) books can't be opened. PDF text can't be selected, and scanned PDFs can't be searched.
 
 ## Build
 

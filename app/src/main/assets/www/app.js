@@ -39,7 +39,7 @@ $('smaller').onclick = () => change('size', Math.max(70, settings.size - 10))
 $('larger').onclick = () => change('size', Math.min(250, settings.size + 10))
 
 // ---------- Dialogs ----------
-for (const id of ['settings', 'toc', 'update'])
+for (const id of ['settings', 'toc', 'update', 'search'])
   $(id).addEventListener('click', e => { if (e.target === $(id)) $(id).close() }) // tap outside
 
 let asking = Promise.resolve()
@@ -225,7 +225,7 @@ window.openIncoming = async (url, name) => {
 }
 
 // ---------- Reader ----------
-let session = null // the open book: { id, kind, view, chapter, pending }
+let session = null // the open book: { id, kind, view, chapter, pending, place, bookmarks, search }
 let opening = false
 let saveTimer
 
@@ -236,8 +236,10 @@ const save = async () => {
   session.pending = null
   await store.updateBook(id, { ...pending, lastRead: Date.now() })
 }
-const moved = (current, { location, fraction, chapter, label }) => {
+const moved = (current, { location, fraction, chapter, label, heading }) => {
   if (session !== current) return
+  current.place = { location, fraction, label, heading }
+  showBookmarked()
   current.pending = { location, fraction }
   current.chapter = chapter
   $('slider').value = current.kind === 'pdf' ? location : fraction
@@ -272,13 +274,14 @@ const openBook = async id => {
       text: wrong ? 'That password didn’t work. Try again.' : `“${book.title}” is locked.` }))
 
     status('')
+    resetSearch()
     $('stage').replaceChildren()
     $('reader').hidden = false
     $('reader').classList.add('clean', 'waiting') // laid out, but unseen until the flight lands
     $('book-title').textContent = book.title
     document.body.dataset.kind = book.kind
     document.title = 'Reading' // tells the Android side to go full screen
-    const current = session = { id, kind: book.kind }
+    const current = session = { id, kind: book.kind, bookmarks: book.bookmarks ?? [], search: null }
     const slider = $('slider')
 
     if (pdf) {
@@ -317,6 +320,8 @@ const putBack = async () => {
   session = null
   $('toc').close()
   $('settings').close()
+  $('search').close()
+  resetSearch()
   await showLibrary({ still: true })
   const slot = slotOf(id)
   slot?.scrollIntoView({ block: 'nearest' })
@@ -338,6 +343,14 @@ $('slider').onchange = () => {
   else session?.view.goToFraction(value)
 }
 $('settings-button').onclick = () => $('settings').showModal()
+// ---------- Contents and bookmarks ----------
+const showTab = name => {
+  for (const button of document.querySelectorAll('[data-tab]')) button.ariaPressed = String(button.dataset.tab === name)
+  $('toc-list').hidden = name !== 'contents'
+  $('bookmark-list').hidden = name !== 'bookmarks'
+}
+for (const button of document.querySelectorAll('[data-tab]')) button.onclick = () => showTab(button.dataset.tab)
+
 $('toc-button').onclick = async () => {
   const current = session
   const items = await current.view.outline()
@@ -355,8 +368,159 @@ $('toc-button').onclick = async () => {
   }
   add(items, 0)
   $('toc-list').replaceChildren(...(buttons.length ? buttons : [make('p', { textContent: 'This book has no table of contents.' })]))
+  listBookmarks()
+  showTab(!buttons.length && current.bookmarks.length ? 'bookmarks' : 'contents')
   $('toc').showModal()
   $('toc-list').querySelector('.current')?.scrollIntoView({ block: 'center' })
+}
+
+const isHere = bookmark => session.place && session.view.shows(bookmark.location, session.place.location)
+const showBookmarked = () => {
+  const here = !!session?.view && session.bookmarks.some(isHere)
+  $('bookmark-button').ariaPressed = String(here)
+  $('bookmark-button').ariaLabel = here ? 'Remove bookmark' : 'Bookmark this page'
+  $('page-ribbon').hidden = !here
+}
+const setBookmarks = async bookmarks => {
+  const { id } = session
+  session.bookmarks = bookmarks.sort((a, b) => a.fraction - b.fraction)
+  showBookmarked()
+  await store.updateBook(id, { bookmarks: session.bookmarks })
+}
+$('bookmark-button').onclick = async () => {
+  const current = session
+  if (!current?.place) return
+  if (current.bookmarks.some(isHere)) return setBookmarks(current.bookmarks.filter(bookmark => !isHere(bookmark)))
+  const place = current.place
+  const snippet = await current.view.snippet().catch(() => '')
+  if (session !== current || current.place !== place || current.bookmarks.some(isHere)) return
+  await setBookmarks([...current.bookmarks, { ...place, snippet, added: Date.now() }])
+}
+const listBookmarks = () => {
+  const rows = session.bookmarks.map(bookmark => make('div', { className: 'bookmark' },
+    make('button', { className: isHere(bookmark) ? 'place current' : 'place',
+      onclick: () => { $('toc').close(); session?.view.goTo(bookmark.location) } },
+      bookmark.snippet || 'Page without text',
+      make('small', { textContent: [bookmark.heading, bookmark.label].filter(Boolean).join(' · ') })),
+    make('button', { className: 'delete', textContent: '✕', ariaLabel: `Remove bookmark at ${bookmark.label}`,
+      onclick: async () => {
+        await setBookmarks(session.bookmarks.filter(other => other !== bookmark))
+        listBookmarks()
+      } })))
+  $('bookmark-list').replaceChildren(...(rows.length ? rows
+    : [make('p', { textContent: 'No bookmarks yet. Open the menu on any page and tap the ribbon to add one.' })]))
+}
+
+// ---------- Search in the book ----------
+const MOST_HITS = 500
+let typingTimer, thaw
+
+const resetSearch = () => {
+  clearTimeout(typingTimer)
+  if (session) session.search = null
+  $('search-input').value = ''
+  $('search-status').textContent = ''
+  $('search-results').replaceChildren()
+  $('find-bar').hidden = true
+}
+
+// The keyboard shrinks the window. Holding the page's size keeps it from being laid out again behind it.
+$('search-button').onclick = $('find-list').onclick = () => {
+  clearTimeout(thaw)
+  $('stage').style.height = `${$('stage').offsetHeight}px`
+  $('search').showModal()
+  const { search } = session
+  if (search?.at != null) search.rows[search.at].scrollIntoView({ block: 'center' })
+  else $('search-input').focus()
+}
+$('search').addEventListener('close', () => {
+  $('search-input').blur()
+  thaw = setTimeout(() => { $('stage').style.height = '' }, 600)
+})
+
+const describe = ({ hits, done, full, progress, blank }) => {
+  const count = `${hits.length} ${hits.length === 1 ? 'result' : 'results'}`
+  if (full) return `Showing the first ${MOST_HITS} results`
+  if (!done) return `${hits.length ? `${count}, still searching` : 'Searching'}… ${Math.round(progress * 100)}%`
+  if (hits.length) return count
+  return blank ? 'This PDF has no text to search. Its pages are probably scanned images.' : 'No results'
+}
+const runSearch = async query => {
+  const current = session
+  clearTimeout(typingTimer)
+  if (!current || current.search?.query === query) return
+  current.view.showHit(null)
+  $('find-bar').hidden = true
+  $('search-results').replaceChildren()
+  $('search-status').textContent = ''
+  const search = current.search = query ? { query, hits: [], rows: [], at: null, progress: 0, blank: true } : null
+  if (!search) return
+  const update = () => {
+    $('search-status').textContent = describe(search)
+    showFindBar()
+  }
+  update()
+  let heading
+  try {
+    for await (const { hits, progress, blank } of current.view.search(query)) {
+      if (session !== current || current.search !== search) return // closed, or a newer search began
+      search.progress = progress
+      search.blank &&= !!blank
+      for (const hit of hits.slice(0, MOST_HITS - search.hits.length)) {
+        const at = search.hits.push(hit) - 1
+        if (hit.heading !== heading) $('search-results').append(make('h3', { textContent: heading = hit.heading }))
+        const row = make('button', { className: 'hit', onclick: () => { $('search').close(); showHit(at) } },
+          hit.before, make('mark', { textContent: hit.match }), hit.after)
+        search.rows.push(row)
+        $('search-results').append(row)
+      }
+      search.full = search.hits.length >= MOST_HITS
+      update()
+      if (search.full) break
+      await new Promise(resolve => setTimeout(resolve)) // let the screen keep up
+    }
+    search.done = true
+    update()
+  } catch (e) {
+    console.error(e)
+    if (current.search === search) $('search-status').textContent = 'Something went wrong while searching this book.'
+  }
+}
+const showFindBar = () => {
+  const { search } = session
+  const shown = search?.at != null
+  $('find-bar').hidden = !shown
+  if (!shown) return
+  $('find-list').textContent = `${search.at + 1} of ${search.hits.length}`
+  $('find-list').ariaLabel = `Result ${search.at + 1} of ${search.hits.length}. Show all results`
+  $('find-previous').disabled = search.at === 0
+  $('find-next').disabled = search.at === search.hits.length - 1
+}
+const showHit = at => {
+  const { search, view } = session
+  search.rows[search.at]?.classList.remove('current')
+  search.at = at
+  search.rows[at].classList.add('current')
+  showFindBar()
+  $('reader').classList.add('clean')
+  return view.showHit(search.hits[at].target)
+}
+const endSearch = () => {
+  session.view.showHit(null)
+  resetSearch()
+}
+$('find-previous').onclick = () => showHit(session.search.at - 1)
+$('find-next').onclick = () => showHit(session.search.at + 1)
+$('find-close').onclick = endSearch
+$('search-form').onsubmit = e => {
+  e.preventDefault()
+  $('search-input').blur() // puts the keyboard away so the results can be seen
+  runSearch($('search-input').value.trim())
+}
+$('search-input').oninput = () => {
+  clearTimeout(typingTimer)
+  const query = $('search-input').value.trim()
+  if (query.length >= 3 || !query) typingTimer = setTimeout(() => runSearch(query), 400)
 }
 
 /** The Android back button. Returns true if there was something to go back from. */
@@ -364,6 +528,7 @@ window.handleBack = () => {
   const dialog = document.querySelector('dialog[open]')
   if (dialog) dialog.close('cancel')
   else if (opening || closing) return true // let the animation finish
+  else if (session && !$('find-bar').hidden) endSearch()
   else if (session) closeBook()
   else return false
   return true

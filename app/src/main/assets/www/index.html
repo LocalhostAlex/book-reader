@@ -30,10 +30,19 @@
 
 <div id="reader" hidden>
   <div id="stage"></div>
+  <div id="page-ribbon" hidden></div>
+  <div id="find-bar" role="group" aria-label="Search results" hidden>
+    <button id="find-list" class="icon"></button>
+    <button id="find-previous" class="icon" aria-label="Previous result"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="find-next" class="icon" aria-label="Next result"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+    <button id="find-close" class="icon" aria-label="Close search"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
   <div class="bar" id="top-bar">
     <button id="close" class="icon" aria-label="Back to library"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <span id="book-title"></span>
-    <button id="toc-button" class="icon" aria-label="Contents"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+    <button id="search-button" class="icon" aria-label="Search in this book"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></svg></button>
+    <button id="bookmark-button" class="icon" aria-label="Bookmark this page" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></svg></button>
+    <button id="toc-button" class="icon" aria-label="Contents and bookmarks"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
     <button id="settings-button" class="icon text" aria-label="Display settings">Aa</button>
   </div>
   <div class="bar" id="bottom-bar">
@@ -42,7 +51,17 @@
   </div>
 </div>
 
-<dialog id="toc" class="side"><h2>Contents</h2><nav id="toc-list"></nav></dialog>
+<dialog id="toc" class="side" aria-label="Contents and bookmarks">
+  <div class="tabs"><button data-tab="contents">Contents</button><button data-tab="bookmarks">Bookmarks</button></div>
+  <nav id="toc-list" class="list"></nav>
+  <div id="bookmark-list" class="list"></div>
+</dialog>
+
+<dialog id="search" class="side" aria-label="Search in this book">
+  <form id="search-form"><input id="search-input" type="search" enterkeyhint="search" autocomplete="off" placeholder="Search in this book" aria-label="Search in this book"></form>
+  <p id="search-status" role="status"></p>
+  <div id="search-results" class="list"></div>
+</dialog>
 
 <dialog id="settings" class="sheet">
   <h2>Display</h2>

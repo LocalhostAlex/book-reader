@@ -1,4 +1,5 @@
 import { play } from './motion.js'
+import { find, excerpt, snippet } from './text.js'
 import * as pdfjs from './vendor/pdfjs/pdf.min.mjs'
 
 const base = new URL('./vendor/pdfjs/', import.meta.url).href
@@ -46,6 +47,33 @@ export const pdfCover = async pdf => {
   return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85))
 }
 
+const readText = async page => {
+  const { items, styles } = await page.getTextContent()
+  const parts = []
+  let all = ''
+  for (const item of items) {
+    if (item.str) parts.push({ item, start: all.length, font: styles[item.fontName]?.fontFamily ?? 'sans-serif' })
+    all += item.str ?? ''
+    if (item.hasEOL) all += ' '
+  }
+  return { all, parts }
+}
+
+const ruler = document.createElement('canvas').getContext('2d')
+/** Boxes around a match, in PDF units. A PDF only places runs of text, so positions inside one are measured. */
+const boxesFor = (parts, { start, end }) => parts.flatMap(({ item, start: at, font }) => {
+  const from = Math.max(start - at, 0), to = Math.min(end - at, item.str.length)
+  if (from >= to) return []
+  ruler.font = `100px ${font}`
+  const total = ruler.measureText(item.str).width || 1
+  const part = length => ruler.measureText(item.str.slice(0, length)).width / total * item.width
+  const [a, b, c, d, x, y] = item.transform
+  const along = Math.hypot(a, b) || 1, up = Math.hypot(c, d) || 1
+  const point = (right, high) => [x + a / along * right + c / up * high, y + b / along * right + d / up * high]
+  const height = item.height || up
+  return [[point(part(from), -0.25 * height), point(part(to), 0.95 * height)]]
+})
+
 /** Shows one page at a time. Calls onMove(page) whenever the page changes. */
 export class PdfView {
   #box = document.createElement('div')
@@ -59,6 +87,9 @@ export class PdfView {
   #stage
   #drag = 0         // how far a finger has pulled the page sideways
   #leaving = null   // the page sliding away
+  #hit = null       // the search result being shown: { page, boxes }
+  #marks = document.createElement('div')
+  #revealing = false
 
   constructor(stage, pdf, { page = 1, fit = 'page', onMove, onTap }) {
     this.pdf = pdf
@@ -67,6 +98,7 @@ export class PdfView {
     this.fit = fit
     this.onMove = onMove
     this.#box.className = 'pdf'
+    this.#marks.className = 'marks'
     this.#stage = stage
     stage.append(this.#box)
     this.#gestures()
@@ -124,6 +156,7 @@ export class PdfView {
       this.#current = canvas
       this.#box.replaceChildren(canvas)
       after?.()
+      await this.#mark()
       slide?.()
       if (this.page < this.count) await this.#canvas(this.page + 1, turn)
     } catch (e) { console.error(e) }
@@ -151,6 +184,7 @@ export class PdfView {
     }
   }
   #springBack() {
+    this.#marks.hidden = false
     if (!this.#drag) return
     const canvas = this.#current
     canvas.style.transform = ''
@@ -205,6 +239,7 @@ export class PdfView {
         start.sideways ??= Math.hypot(dx, dy) < 8 ? null : Math.abs(dx) > 1.5 * Math.abs(dy)
         if (!start.sideways) return
         if (e.cancelable) e.preventDefault()
+        this.#marks.hidden = true
         const edge = dx > 0 ? this.page === 1 : this.page === this.count
         this.#drag = edge ? dx / 5 : dx
         this.#current.style.transform = `translateX(${this.#drag}px)`
@@ -214,6 +249,7 @@ export class PdfView {
       if (e.cancelable) e.preventDefault()
       const ratio = clamp(this.#zoom * spread(e.touches) / pinch.size, 1, 5) / this.#zoom
       pinch.ratio = ratio
+      this.#marks.hidden = true
       this.#current.style.transform =
         `translate(${pinch.fx * pinch.w * (1 - ratio)}px, ${pinch.fy * pinch.h * (1 - ratio)}px) scale(${ratio})`
     }, { passive: false })
@@ -240,6 +276,44 @@ export class PdfView {
     box.addEventListener('touchend', end)
     box.addEventListener('touchcancel', end)
   }
+
+  async *search(query) {
+    for (let number = 1; number <= this.count; number++) {
+      const { all, parts } = await readText(await this.pdf.getPage(number))
+      yield { progress: number / this.count, blank: !all.trim(), hits: [...find(all, query)].map(match => ({
+        target: { page: number, boxes: boxesFor(parts, match) }, ...excerpt(all, match), heading: `Page ${number}` })) }
+    }
+  }
+  /** Goes to a search result and highlights it. Null clears the highlight. */
+  showHit(target) {
+    this.#hit = target
+    this.#revealing = !!target
+    if (!target || target.page === this.page) return this.#mark()
+    this.goTo(target.page)
+  }
+  async #mark() {
+    this.#marks.remove()
+    const hit = this.#hit, canvas = this.#current
+    if (hit?.page !== this.page || !canvas) return
+    const view = (await this.pdf.getPage(hit.page)).getViewport({ scale: 1 })
+    if (hit !== this.#hit || canvas !== this.#current || !canvas.isConnected) return
+    const scale = canvas.offsetWidth / view.width
+    this.#marks.replaceChildren(...hit.boxes.map(corners => {
+      const [[x1, y1], [x2, y2]] = corners.map(([x, y]) => view.convertToViewportPoint(x, y))
+      const mark = document.createElement('div')
+      Object.assign(mark.style, {
+        left: `${canvas.offsetLeft + Math.min(x1, x2) * scale}px`, top: `${canvas.offsetTop + Math.min(y1, y2) * scale}px`,
+        width: `${Math.abs(x2 - x1) * scale}px`, height: `${Math.abs(y2 - y1) * scale}px` })
+      return mark
+    }))
+    this.#marks.hidden = false
+    this.#box.append(this.#marks)
+    if (this.#revealing) this.#marks.firstChild?.scrollIntoView({ block: 'center', inline: 'nearest' })
+    this.#revealing = false
+  }
+
+  async snippet() { return snippet((await readText(await this.pdf.getPage(this.page))).all) }
+  shows(bookmark, location) { return bookmark === location }
 
   async outline() {
     const convert = items => Promise.all((items ?? []).map(async item => {

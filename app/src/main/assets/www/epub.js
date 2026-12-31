@@ -1,4 +1,7 @@
 import { makeBook } from './vendor/foliate/view.js'
+import { collapse, compare } from './vendor/foliate/epubcfi.js'
+import { Overlayer } from './vendor/foliate/overlayer.js'
+import { find, excerpt, snippet } from './text.js'
 import { ZipReader, BlobReader, configure } from './vendor/foliate/vendor/zip.js'
 
 configure({ useWebWorkers: false })
@@ -45,7 +48,43 @@ const css = ({ theme, size, font, spacing }) => {
       a:any-link, a:any-link * { color: ${c.link} !important; }` : ''}`
 }
 
+const BLOCKS = 'p, div, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, dt, dd, pre, figcaption, section, article, body'
+
+/** A chapter's text, with what's needed to turn a position in it back into a place in the document. */
+const readText = doc => {
+  const nodes = []
+  let all = '', block
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT)
+  while (walker.nextNode()) {
+    const node = walker.currentNode
+    const parent = node.parentElement
+    if (parent.closest('script, style, rt, rp')) continue
+    const within = parent.closest(BLOCKS)
+    if (block && within !== block) all += '\0' // so a match can't run from one paragraph into the next
+    block = within
+    nodes.push({ node, start: all.length })
+    all += node.data
+  }
+  const at = position => {
+    let low = 0, high = nodes.length - 1
+    while (low < high) {
+      const middle = (low + high + 1) >> 1
+      if (nodes[middle].start <= position) low = middle
+      else high = middle - 1
+    }
+    return [nodes[low].node, Math.min(position - nodes[low].start, nodes[low].node.length)]
+  }
+  return { all, rangeOf: ({ start, end }) => {
+    const range = doc.createRange()
+    range.setStart(...at(start))
+    const [node, offset] = at(end - 1)
+    range.setEnd(node, offset + 1)
+    return range
+  } }
+}
+
 export class EpubView {
+  #hit = null // the search result being shown
   #view = document.createElement('foliate-view')
   #queue = 0
   #turning = false
@@ -55,7 +94,10 @@ export class EpubView {
     const view = this.#view
     stage.append(view)
     view.addEventListener('relocate', ({ detail }) => onMove({
-      location: detail.cfi, fraction: detail.fraction ?? 0, chapter: detail.tocItem?.href }))
+      location: detail.cfi, fraction: detail.fraction ?? 0, chapter: detail.tocItem?.href,
+      heading: text(detail.tocItem?.label).trim() }))
+    view.addEventListener('create-overlay', () => this.#mark())
+    view.addEventListener('draw-annotation', ({ detail }) => detail.draw(Overlayer.highlight, { color: '#ffab00' }))
     view.addEventListener('external-link', e => {
       e.preventDefault()
       onLink(e.detail.a.href)
@@ -123,6 +165,42 @@ export class EpubView {
       last = now
     }
   }
+  async *search(query) {
+    const { sections } = this.#view.book
+    for (const [index, section] of sections.entries()) {
+      const hits = []
+      const doc = await section.createDocument?.()
+      if (doc?.body) {
+        const { all, rangeOf } = readText(doc)
+        for (const match of find(all, query)) {
+          const range = rangeOf(match)
+          hits.push({ target: this.#view.getCFI(index, range), ...excerpt(all, match),
+            heading: text(this.#view.getProgressOf(index, range).tocItem?.label).trim() })
+        }
+      }
+      yield { progress: (index + 1) / sections.length, hits }
+    }
+  }
+  /** Goes to a search result and highlights it. Null clears the highlight. */
+  async showHit(target) {
+    if (this.#hit) await this.#view.deleteAnnotation({ value: this.#hit })
+    this.#hit = target
+    if (!target) return
+    await this.#view.goTo(target)
+    await this.#mark()
+  }
+  async #mark() {
+    if (this.#hit) await this.#view.addAnnotation({ value: this.#hit })
+  }
+
+  async snippet() { return snippet(this.#view.lastLocation?.range?.toString()) }
+  /** Whether a bookmarked place is on the page now showing. Pages change with the text size. */
+  shows(bookmark, location) {
+    const place = collapse(bookmark), start = collapse(location)
+    const from = compare(place, start)
+    return from === 0 || from > 0 && compare(place, collapse(location, true)) < 0
+  }
+
   goToFraction(fraction) { return this.#view.goToFraction(fraction) }
   goTo(target) { return this.#view.goTo(target) }
   outline() {
