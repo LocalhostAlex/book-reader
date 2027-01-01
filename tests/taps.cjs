@@ -12,7 +12,7 @@ const cdp=await cx.newCDPSession(g);const sw=async(a,b)=>{const T=(type,x)=>cdp.
 await sw(900,300);const s1=await pos();await sw(900,300);const s2=await pos();await sw(300,900);ok('epub swipe',s1==seq[1]&&s2==seq[2]&&await pos()==seq[1])
 await g.evaluate(()=>handleBack());await W(1500)
 // swap theme, shelves
-for(const t of['sepia','dark']){await g.evaluate(t=>document.documentElement.dataset.theme=t,t);await W(300);await g.screenshot({path:`th-${t}.png`})}
+for(const t of['sepia','dark']){await g.evaluate(t=>document.documentElement.dataset.theme=t,t);await W(300);await g.screenshot({path:shots(`th-${t}`)})}
 await g.locator('.open',{hasText:'Manual'}).tap();await W(2000)
 for(let i=0;i<5;i++){await g.touchscreen.tap(1200,400);await W(90)}await W(1200);ok('5 fast pdf taps',await pos()=='6 of 12'&&await g.locator('.leaving').count()==0&&await g.locator('.pdf canvas').count()==1,await pos())
 const [w]=await g.evaluate(()=>{const c=document.querySelector('.pdf canvas');return[c.width]});ok('canvas alive',w>0)

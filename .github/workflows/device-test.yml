@@ -32,16 +32,26 @@ jobs:
 
       - name: Start an emulated tablet
         run: |
+          # The tools disagree about where emulated devices live unless told.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           image="system-images;android-35;google_apis;x86_64"
           yes | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
           echo no | "$tools/avdmanager" create avd --force --name tablet --package "$image" --device pixel_tablet
+          echo "disk.dataPartition.size=6G" >> "$ANDROID_AVD_HOME/tablet.avd/config.ini"
           nohup "$ANDROID_HOME/emulator/emulator" -avd tablet -no-window -no-audio -no-boot-anim -no-snapshot \
-            -gpu swiftshader_indirect -memory 4096 -partition-size 8192 > emulator.log 2>&1 &
+            -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          emulator=$!
           adb="$ANDROID_HOME/platform-tools/adb"
-          timeout 600 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          for i in $(seq 100); do
+            [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null)" = 1 ] && break
+            if [ "$i" = 100 ] || ! kill -0 "$emulator"; then cat emulator.log; df -h; exit 1; fi
+            sleep 5
+          done
+          sleep 15
           "$adb" shell settings put global window_animation_scale 0
           "$adb" shell settings put global transition_animation_scale 0
 
@@ -52,4 +62,4 @@ jobs:
         if: always()
         run: |
           tail -5 emulator.log
-          "$ANDROID_HOME/platform-tools/adb" logcat -d | grep -iE "BackupSaver|AndroidRuntime|chromium.*(ERROR|CONSOLE)|lowmemorykiller.*bookreader" | tail -60 || true
+          timeout 30 "$ANDROID_HOME/platform-tools/adb" logcat -d | grep -iE "BackupSaver|AndroidRuntime|chromium.*(ERROR|CONSOLE)|lowmemorykiller.*bookreader" | tail -60 || true
