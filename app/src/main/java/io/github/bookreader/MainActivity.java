@@ -26,6 +26,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -33,12 +34,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Hosts the reader page. Page files are served from the APK's assets; every other
- * address is refused. There is deliberately no JavaScript-to-Java bridge.
+ * address is refused. There is deliberately no JavaScript-to-Java bridge: the page's only way to
+ * ask for anything is BackupSaver's message channel, which book content can't reach.
  */
 public class MainActivity extends Activity {
     // Google reserves this domain for in-app content. Changing it would orphan the saved library.
     private static final String HOST = "appassets.androidplatform.net";
     private static final int PICK_FILES = 1;
+    private static final int SAVE_BACKUP = 2;
 
     private WebView webView;
     private boolean pageReady;
@@ -46,6 +49,7 @@ public class MainActivity extends Activity {
     /** Files handed over by other apps; a file's index is its /incoming/ address. */
     private final List<Uri> incoming = new CopyOnWriteArrayList<>();
     private int delivered;
+    private final BackupSaver backupSaver = new BackupSaver(this, SAVE_BACKUP);
 
     @Override
     protected void onCreate(Bundle state) {
@@ -115,6 +119,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_BACKUP) backupSaver.onPicked(result == RESULT_OK && data != null ? data.getData() : null);
         if (request != PICK_FILES || fileCallback == null) return;
         Uri[] uris = null;
         if (result == RESULT_OK && data != null) {
@@ -152,6 +157,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        backupSaver.close();
         webView.destroy();
         super.onDestroy();
     }
@@ -223,6 +229,7 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
+            if (!pageReady) backupSaver.connect(view, Uri.parse("https://" + HOST));
             pageReady = true;
             deliver();
         }
@@ -245,13 +252,15 @@ public class MainActivity extends Activity {
                                          FileChooserParams params) {
             if (fileCallback != null) fileCallback.onReceiveValue(null);
             fileCallback = callback;
+            boolean backup = Arrays.asList(params.getAcceptTypes()).contains("application/zip");
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("*/*")
-                    // Some file providers label EPUBs as plain binary, hence octet-stream.
-                    .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                            "application/epub+zip", "application/pdf", "application/octet-stream"})
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    // Some file providers label these files as plain binary, hence octet-stream.
+                    .putExtra(Intent.EXTRA_MIME_TYPES, backup
+                            ? new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"}
+                            : new String[]{"application/epub+zip", "application/pdf", "application/octet-stream"})
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, !backup);
             try {
                 startActivityForResult(intent, PICK_FILES);
             } catch (ActivityNotFoundException e) {

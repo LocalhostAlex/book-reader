@@ -11,3 +11,4 @@ app/src/main/assets/www/vendor/
 signing-key*.txt
 *.epub
 *.pdf
+tests/tmp/

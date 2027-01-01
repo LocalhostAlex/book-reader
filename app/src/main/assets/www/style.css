@@ -38,8 +38,8 @@ h1 { flex: 1; font: 600 2rem/1.2 serif; letter-spacing: .01em; text-shadow: 0 2p
   background: linear-gradient(#f4dc9d, #d6ab54 55%, #bd8f3b); box-shadow: 0 2px 5px #0008, inset 0 1px #fff8;
   transition: transform .12s, opacity .2s;
 }
-#update-button { border: 1px solid #fff6e666; border-radius: 6px; background: #1a0d0566; color: #fff6e6; }
-#update-button:active { background: #1a0d05aa; }
+#update-button, #backup-button { border: 1px solid #fff6e666; border-radius: 6px; background: #1a0d0566; color: #fff6e6; }
+#update-button:active, #backup-button:active { background: #1a0d05aa; }
 #add:active { transform: translateY(1px) scale(.98); }
 #add:disabled { opacity: .6; }
 #case {
@@ -202,8 +202,14 @@ mark { background: #ffab0073; color: inherit; border-radius: 2px; }
 .place small { display: block; margin-top: 4px; color: var(--muted); }
 .list .current small { color: inherit; }
 .list .bookmark .delete { flex: none; width: 48px; padding: 0; text-align: center; color: var(--muted); font-size: 1.2rem; }
-#update p { line-height: 1.5; }
-#update p + p { margin-top: 10px; }
+#update p, #backup p, #restore p { line-height: 1.5; }
+#update p + p, #backup p + p { margin-top: 10px; }
+#last-backup { color: var(--muted); }
+#restore-summary { white-space: pre-line; }
+#restore label { display: flex; align-items: flex-start; gap: 12px; padding: 12px 0 0; line-height: 1.45; }
+#restore input { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); }
+#working progress { width: 100%; height: 10px; accent-color: var(--accent); }
+#working-text { margin-top: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ask p { line-height: 1.5; overflow-wrap: anywhere; }
 #ask input { width: 100%; height: 48px; margin-top: 14px; padding: 0 12px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
 .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
