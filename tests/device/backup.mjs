@@ -26,6 +26,7 @@ const screen = () => {
     return { text: get('text') || get('content-desc'), owner: get('package'), x: (l + r) / 2, y: (t + b) / 2 }
   }).filter(({ text }) => text)
 }
+const inFront = () => shell('dumpsys activity activities | grep -m1 -i topResumedActivity || true').includes(APP)
 const tap = async (pattern, seconds = 30) => {
   let seen = []
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(700)) {
@@ -90,7 +91,7 @@ const save = async () => {
   for (let i = 0; i < 6; i++) {
     await tap(/^SAVE$/i)
     await sleep(800)
-    if (!screen().some(({ text, owner }) => /^SAVE$/i.test(text) && !owner.includes('bookreader'))) return
+    if (inFront()) return
   }
   throw new Error('the picker stays open: ' + screen().map(({ text }) => text).join(' | '))
 }
@@ -132,8 +133,8 @@ ok('library made', original.books.length === 41)
 // Backing out of the picker, then saving for real.
 await click('#back-up-library'); await sleep(3000)
 shell('input keyevent BACK'); await sleep(1500)
-if (!screen().some(({ owner }) => owner.includes('bookreader'))) { shell('input keyevent BACK'); await sleep(1500) }
-ok('backed out of the picker', backups().length === 0 && await evaluate(`return !document.querySelector('dialog[open]') && !document.getElementById('status').textContent`))
+if (!inFront()) { shell('input keyevent BACK'); await sleep(1500) } // the first only closed the keyboard
+ok('backed out of the picker', inFront() && backups().length === 0 && await evaluate(`return !document.querySelector('dialog[open]') && !document.getElementById('status').textContent`))
 
 await click('#back-up-library'); await sleep(2500)
 await save()
