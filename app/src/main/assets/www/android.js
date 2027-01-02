@@ -15,7 +15,7 @@ const request = message => new Promise((resolve, reject) => {
 /** Keeps the screen on during long jobs, so Android doesn't pause the app. */
 export const stayAwake = on => request(on ? 'awake:on' : 'awake:off').catch(() => {})
 
-const PIECE = 1 << 20
+const PIECE = 1 << 21
 const base64 = blob => new Promise((resolve, reject) => {
   const reader = new FileReader()
   reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1))
@@ -26,13 +26,15 @@ const base64 = blob => new Promise((resolve, reject) => {
 /** Opens Android's "save as" screen. Resolves to null if the user backs out. */
 export const saveFile = async name => {
   if (await request(`save:${name}`) === 'cancelled') return null
-  let waiting = [], size = 0
+  let waiting = [], size = 0, writing = Promise.resolve()
   const send = async () => {
     if (!size) return
     const data = await base64(new Blob(waiting))
     waiting = []
     size = 0
-    await request(`write:${data}`) // waits for the disk, so pieces never pile up in memory
+    await writing // only one piece is prepared ahead of the disk, so they never pile up in memory
+    writing = request(`write:${data}`)
+    writing.catch(() => {}) // reported by whoever waits for it next
   }
   return {
     write: async bytes => {
@@ -42,9 +44,13 @@ export const saveFile = async name => {
     },
     finish: async () => {
       await send()
+      await writing
       await request('finish')
     },
     /** Gives up and removes the unfinished file. */
-    abort: () => request('abort').catch(() => {}),
+    abort: async () => {
+      await writing.catch(() => {})
+      await request('abort').catch(() => {})
+    },
   }
 }

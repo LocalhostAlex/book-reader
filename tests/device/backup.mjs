@@ -126,9 +126,10 @@ await evaluate(`
   }
   db.close()
   localStorage.setItem('settings', JSON.stringify({ theme: 'sepia', size: 130, font: 'serif', spacing: '1.8', flow: 'scrolled', fit: 'width' }))`)
+await sleep(10000) // settings take a few seconds to reach the disk
 shell(`am force-stop ${APP}`); await attach()
 const original = await library()
-ok('library made', original.books.length === 41)
+ok('library made', original.books.length === 41 && await evaluate(`return document.documentElement.dataset.theme`) === 'sepia')
 
 // Backing out of the picker, then saving for real.
 await click('#back-up-library'); await sleep(3000)
@@ -171,6 +172,7 @@ const started = Date.now(), restored = await settled()
 clearInterval(memory)
 ok('restored on a fresh install', restored === 'Restored 41 books, your settings.', `${restored} ${Math.round((Date.now() - started) / 1000)} s`)
 const returned = await library()
+await sleep(10000)
 ok('everything came back exactly', isDeepStrictEqual(returned, original))
 shell(`am force-stop ${APP}`); await attach()
 ok('still there after a restart', isDeepStrictEqual(await library(), original) && await evaluate(`return document.documentElement.dataset.theme`) === 'sepia')
