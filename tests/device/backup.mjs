@@ -75,7 +75,7 @@ const settled = async (seconds = 240) => {
     const text = await evaluate(`return document.getElementById('status').textContent`)
     if (/^(Backup (saved|cancelled)|Restore[d ]|Couldn’t|Everything)/.test(text)) return text
   }
-  throw new Error('nothing happened: ' + await evaluate(`return [...document.querySelectorAll('dialog[open]')].map(x => x.innerText).join()`))
+  throw new Error('nothing happened: ' + await evaluate(`return [...document.querySelectorAll('dialog[open]')].map(x => x.innerText).join()`) + ' ON SCREEN: ' + screen().map(({ text, owner }) => `${owner}: ${text}`).join(' | '))
 }
 const library = () => evaluate(`
   const db = await new Promise(r => { const q = indexedDB.open('library', 1); q.onsuccess = () => r(q.result) })
@@ -83,6 +83,15 @@ const library = () => evaluate(`
   const books = await get('books', 'getAll'), files = await get('files', 'getAllKeys')
   db.close()
   return { books: books.map(({ cover, ...book }) => ({ ...book, bookmarks: book.bookmarks ?? [] })), files }`)
+/** Presses Save until the picker goes away: the keyboard sliding in or out moves the button. */
+const save = async () => {
+  for (let i = 0; i < 6; i++) {
+    await tap(/^SAVE$/i)
+    await sleep(800)
+    if (!screen().some(({ text, owner }) => /^SAVE$/i.test(text) && !owner.includes('bookreader'))) return
+  }
+  throw new Error('the picker stays open: ' + screen().map(({ text }) => text).join(' | '))
+}
 const backups = () => shell(`ls ${DOWNLOADS}`).split('\n').filter(name => name.startsWith('Book Reader backup'))
 const pick = async pattern => {
   await sleep(2500)
@@ -125,7 +134,7 @@ if (!screen().some(({ owner }) => owner.includes('bookreader'))) { shell('input 
 ok('backed out of the picker', backups().length === 0 && await evaluate(`return !document.querySelector('dialog[open]') && !document.getElementById('status').textContent`))
 
 await click('#back-up-library'); await sleep(2500)
-await tap(/^SAVE$/i)
+await save()
 let peak = 0
 const memory = setInterval(() => { try { peak = Math.max(peak, Number(shell(`dumpsys meminfo ${APP}`).match(/TOTAL PSS:\s+(\d+)/)?.[1] ?? 0) / 1024) } catch { /* between samples */ } }, 2000)
 const began = Date.now(), saved = await settled()
@@ -136,7 +145,7 @@ adb('pull', `${DOWNLOADS}/${name}`, 'backup.zip')
 ok('and is a sound ZIP', execFileSync('unzip', ['-t', 'backup.zip'], { encoding: 'utf8' }).includes('No errors') && statSync('backup.zip').size > 4e8, `${Math.round(statSync('backup.zip').size / 1e6)} MB`)
 
 // Cancelling removes the unfinished file.
-await click('#back-up-library'); await sleep(2500); await tap(/^SAVE$/i); await sleep(600)
+await click('#back-up-library'); await sleep(2500); await save()
 for (let i = 0; i < 20 && !await evaluate(`return document.getElementById('working').open`); i++) await sleep(100)
 await evaluate('window.handleBack()')
 const cancelled = await settled()
