@@ -1,6 +1,8 @@
 import * as store from './storage.js'
 import { openPdf, isPasswordError, pdfCover, PdfView } from './pdf.js'
 import { play, fly, settle } from './motion.js'
+import { saveFile, stayAwake } from './android.js'
+import { BackupError, writeBackup, readBackup, compareWith, merge } from './backup.js'
 import { epubDetails, EpubView } from './epub.js'
 
 const $ = id => document.getElementById(id)
@@ -39,7 +41,7 @@ $('smaller').onclick = () => change('size', Math.max(70, settings.size - 10))
 $('larger').onclick = () => change('size', Math.min(250, settings.size + 10))
 
 // ---------- Dialogs ----------
-for (const id of ['settings', 'toc', 'update', 'search'])
+for (const id of ['settings', 'toc', 'update', 'search', 'backup'])
   $(id).addEventListener('click', e => { if (e.target === $(id)) $(id).close() }) // tap outside
 
 let asking = Promise.resolve()
@@ -186,6 +188,172 @@ $('whats-new').onclick = () => leaveTo(RELEASES)
 
 const explain = e => e?.name === 'QuotaExceededError' ? 'the tablet is out of storage space' : e?.message || 'unknown error'
 
+// ---------- Backup ----------
+let busy = null // settles when the running backup or restore ends
+
+/** Runs a long job behind a progress window. Closing the window cancels the job. */
+const working = (title, job) => {
+  if (busy) return
+  const abort = new AbortController()
+  const dialog = $('working')
+  const show = (done, text) => {
+    $('working-progress').value = done
+    $('working-text').textContent = text
+  }
+  const start = () => {
+    $('working-title').textContent = title
+    show(0, '')
+    dialog.onclose = () => abort.abort()
+    dialog.showModal()
+    stayAwake(true)
+  }
+  const stop = () => {
+    dialog.onclose = null
+    if (dialog.open) stayAwake(false)
+    dialog.close()
+  }
+  busy = job({ start, stop, show, signal: abort.signal }).finally(() => {
+    stop()
+    busy = null
+  })
+  return busy
+}
+$('working-cancel').onclick = () => $('working').close()
+
+const count = (number, one, many = `${one}s`) => `${number} ${number === 1 ? one : many}`
+const dateOf = time => new Date(time).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })
+const isFull = e => e?.name === 'QuotaExceededError' || /ENOSPC|no space/i.test(e?.message)
+
+$('backup-button').onclick = () => {
+  const last = Number(localStorage.getItem('lastBackup'))
+  $('last-backup').textContent = last ? `Last backup: ${dateOf(last)}.` : 'You haven’t made a backup on this tablet yet.'
+  $('backup').showModal()
+}
+
+$('back-up-library').onclick = () => {
+  $('backup').close()
+  status('')
+  working('Backing up your library', async ({ start, show, signal }) => {
+    let file
+    try {
+      const books = await store.listBooks()
+      if (!books.length) return status('There are no books to back up yet.', { problem: true })
+      const today = new Date()
+      const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map(n => String(n).padStart(2, '0')).join('-')
+      file = await saveFile(`Book Reader backup ${date}.zip`)
+      if (!file) return
+      start()
+      const missing = await writeBackup({ books, getFile: store.getFile, settings, signal, write: file.write,
+        onProgress: (done, title) => show(done / books.length, title) })
+      signal.throwIfAborted()
+      await file.finish()
+      if (missing.length === 0) localStorage.setItem('lastBackup', Date.now())
+      status(missing.length
+        ? `Backup saved, but ${count(missing.length, 'book')} couldn’t be read and ${missing.length === 1 ? 'isn’t' : 'aren’t'} in it: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? '…' : ''}`
+        : `Backup saved with ${count(books.length, 'book')}.`, { problem: true })
+    } catch (e) {
+      await file?.abort()
+      if (signal.aborted) return status('Backup cancelled. The unfinished file was removed.', { problem: true })
+      console.warn(e)
+      status(`Couldn’t back up your library: ${isFull(e) ? 'there isn’t enough free space there' : explain(e)}. No backup was saved.`, { problem: true })
+    }
+  })
+}
+
+$('restore-library').onclick = () => {
+  $('backup').close()
+  $('backup-picker').click()
+}
+$('backup-picker').onchange = () => {
+  const [file] = $('backup-picker').files
+  $('backup-picker').value = ''
+  if (file) restoreFrom(file)
+}
+
+/** Says what restoring would do. Resolves to the choices made, or null if cancelled. */
+const confirmRestore = ({ created, settings: theirs }, { add, twins, known, newer, bookmarks }, empty) => new Promise(resolve => {
+  const lines = [`${created ? `Made on ${dateOf(created)}. ` : ''}${add.length ? `${count(add.length, 'book')} will be added.` : 'It has no new books.'}`]
+  if (known.length) lines.push(`${count(known.length, 'book')} ${known.length === 1 ? 'is' : 'are'} already here and will be kept as ${known.length === 1 ? 'it is' : 'they are'}${
+    bookmarks ? `, plus ${count(bookmarks, 'bookmark')} from the backup` : ''}.`)
+  $('restore-summary').textContent = lines.join('\n')
+  const row = (id, shown, checked, text) => {
+    $(`${id}-row`).hidden = !shown
+    $(id).checked = shown && checked
+    if (text) $(`${id}-row`).querySelector('span').textContent = text
+  }
+  row('restore-twins', twins.length, false, `Also add ${twins.length === 1
+    ? `“${twins[0]?.book.title}”. You have a book with the same title, but it’s a different file`
+    : `${twins.length} books with the same titles as ones you have, but different files`}`)
+  row('restore-newer', newer, false, `Move ${count(newer, 'book')} to the more recent reading position in the backup`)
+  row('restore-settings', Object.entries(theirs).some(([name, value]) => settings[name] !== value), empty)
+  const dialog = $('restore')
+  dialog.returnValue = 'cancel'
+  dialog.onclose = () => resolve(dialog.returnValue === 'ok' ? {
+    twins: $('restore-twins').checked, moveOn: $('restore-newer').checked, settings: $('restore-settings').checked } : null)
+  dialog.showModal()
+})
+
+const restoreFrom = file => working('Restoring your library', async ({ start, stop, show, signal }) => {
+  let begun = false
+  try {
+    status('Checking the backup…')
+    await store.clearUnfinished()
+    const backup = await readBackup(file)
+    const library = await store.listBooks()
+    const plan = compareWith(backup.entries, library, await store.filesHeld())
+    status('')
+    const choices = await confirmRestore(backup, plan, !library.length)
+    if (!choices) return
+
+    const fresh = choices.twins ? [...plan.add, ...plan.twins] : plan.add
+    const needed = [...fresh, ...plan.known.filter(entry => entry.lost)] // a known book's file is only fetched if it's gone
+    const total = needed.reduce((sum, { size }) => sum + size, 0)
+    const { quota, usage } = await navigator.storage?.estimate?.() ?? {}
+    if (quota && total > quota - usage) throw new DOMException('', 'QuotaExceededError')
+
+    start()
+    navigator.storage?.persist?.()
+    begun = true
+    await store.beginRestore(needed.map(({ book }) => book.id))
+    const incoming = plan.known.map(({ book }) => book), isFresh = new Set(fresh)
+    let done = 0
+    for (const entry of needed) {
+      signal.throwIfAborted()
+      show(done / total, entry.book.title)
+      await store.holdFile(entry.book.id, await backup.readBook(entry))
+      if (isFresh.has(entry)) {
+        const cover = await backup.readCover(entry)
+        incoming.push({ ...entry.book, cover: cover ? await shrink(cover) : null })
+      }
+      done += entry.size
+    }
+    signal.throwIfAborted()
+    await store.commitRestore(incoming, (mine, theirs) => merge(mine, theirs, choices))
+    begun = false
+    if (choices.settings) {
+      Object.assign(settings, backup.settings)
+      localStorage.setItem('settings', JSON.stringify(settings))
+      showSettings()
+    }
+    stop()
+    await showLibrary()
+    const extras = [plan.bookmarks && count(plan.bookmarks, 'bookmark'), choices.moveOn && count(plan.newer, 'reading position'),
+      choices.settings && 'your settings'].filter(Boolean)
+    status(fresh.length || extras.length
+      ? `Restored ${[fresh.length && count(fresh.length, 'book'), ...extras].filter(Boolean).join(', ')}.`
+      : 'Everything in that backup is already here.', { problem: true })
+  } catch (e) {
+    if (begun) await store.clearUnfinished().catch(console.error) // otherwise done when the app next starts
+    if (signal.aborted) return status('Restore cancelled. Your library hasn’t changed.', { problem: true })
+    console.warn(e, e?.cause)
+    const reason = e instanceof BackupError ? e.message
+      : isFull(e) ? 'the tablet doesn’t have enough free space for these books'
+      : e?.name === 'NotReadableError' || e?.name === 'NotFoundError' ? 'the file couldn’t be read. If it’s in cloud storage, download it to the tablet first'
+      : explain(e)
+    status(`Couldn’t restore: ${reason}. Your library hasn’t changed.`, { problem: true })
+  }
+})
+
 $('add').onclick = () => $('picker').click()
 $('picker').onchange = async () => {
   const files = [...$('picker').files]
@@ -208,6 +376,7 @@ $('picker').onchange = async () => {
 
 /** Called by the Android side when a file is opened with, or shared to, this app. */
 window.openIncoming = async (url, name) => {
+  while (busy) await busy // a backup or restore is running
   await closeBook()
   status(`Opening ${name}`)
   try {
@@ -540,4 +709,5 @@ document.addEventListener('keydown', e => {
 })
 
 showSettings()
+store.clearUnfinished().catch(console.error)
 showLibrary()

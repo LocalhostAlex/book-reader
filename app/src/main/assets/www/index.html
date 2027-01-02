@@ -14,9 +14,11 @@
 <main id="library">
   <header>
     <h1>Library</h1>
+    <button id="backup-button">Backup</button>
     <button id="update-button">Update</button>
     <button id="add">Add books</button>
     <input id="picker" type="file" accept=".epub,.pdf,application/epub+zip,application/pdf" multiple hidden>
+    <input id="backup-picker" type="file" accept=".zip,application/zip" hidden>
   </header>
   <p id="status" role="status" hidden></p>
   <div id="case">
@@ -84,6 +86,31 @@
   <p>You have version <b id="version"></b>.</p>
   <p>The newest version downloads in your browser. Open the downloaded file to install it over this one. Your books and reading positions stay.</p>
   <div class="actions"><button id="whats-new">What’s new</button><button id="download" class="primary">Download</button></div>
+</dialog>
+
+<dialog id="backup" class="sheet">
+  <h2>Backup</h2>
+  <p>Saves your books, bookmarks, reading positions and settings in one file. Keep it somewhere other than this tablet.</p>
+  <p id="last-backup"></p>
+  <div class="actions"><button id="restore-library">Restore library</button><button id="back-up-library" class="primary">Back up library</button></div>
+</dialog>
+
+<dialog id="restore" class="sheet">
+  <form method="dialog">
+    <h2>Restore this backup?</h2>
+    <p id="restore-summary"></p>
+    <label id="restore-twins-row"><input id="restore-twins" type="checkbox"><span></span></label>
+    <label id="restore-newer-row"><input id="restore-newer" type="checkbox"><span></span></label>
+    <label id="restore-settings-row"><input id="restore-settings" type="checkbox"><span>Use the display settings from the backup</span></label>
+    <div class="actions"><button value="cancel">Cancel</button><button value="ok" class="primary">Restore</button></div>
+  </form>
+</dialog>
+
+<dialog id="working" class="sheet">
+  <h2 id="working-title"></h2>
+  <progress id="working-progress" max="1" aria-labelledby="working-title"></progress>
+  <p id="working-text"></p>
+  <div class="actions"><button id="working-cancel">Cancel</button></div>
 </dialog>
 
 <dialog id="ask" class="sheet">
