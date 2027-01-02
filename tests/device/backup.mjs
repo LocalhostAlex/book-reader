@@ -17,8 +17,10 @@ const ok = (name, condition, detail = '') => {
 
 /** What's on Android's screen: [{ text, x, y }]. */
 const screen = () => {
-  try { shell('uiautomator dump /sdcard/ui.xml') } catch { return [] }
-  return [...shell('cat /sdcard/ui.xml').matchAll(/<node [^>]*>/g)].map(([node]) => {
+  let ui = ''
+  for (let i = 0; i < 5 && !ui.includes('<node'); i++) // it gives up while something on the screen is moving
+    try { ui = shell('rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml > /dev/null; cat /sdcard/ui.xml') } catch { /* try again */ }
+  return [...ui.matchAll(/<node [^>]*>/g)].map(([node]) => {
     const get = name => node.match(new RegExp(` ${name}="([^"]*)"`))?.[1] ?? ''
     const [, l, t, r, b] = get('bounds').match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/)?.map(Number) ?? []
     return { text: get('text') || get('content-desc'), owner: get('package'), x: (l + r) / 2, y: (t + b) / 2 }
