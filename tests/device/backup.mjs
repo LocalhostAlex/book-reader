@@ -88,10 +88,10 @@ const library = () => evaluate(`
   return { books: books.map(({ cover, ...book }) => ({ ...book, bookmarks: book.bookmarks ?? [] })), files }`)
 /** Presses Save until the picker goes away: the keyboard sliding in or out moves the button. */
 const save = async () => {
-  for (let i = 0; i < 6; i++) {
-    await tap(/^SAVE$/i)
-    await sleep(800)
-    if (inFront()) return
+  for (const end = Date.now() + 60000; Date.now() < end; await sleep(700)) {
+    const button = screen().find(({ text, owner }) => /^SAVE$/i.test(text) && !owner.includes('bookreader'))
+    if (button) shell(`input tap ${button.x} ${button.y}`)
+    else if (inFront()) return
   }
   throw new Error('the picker stays open: ' + screen().map(({ text }) => text).join(' | '))
 }
